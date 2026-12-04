@@ -14,10 +14,12 @@ from models import (  # noqa: E402 - la raíz del proyecto se agrega antes de im
     RESULT_CLASSES,
     build_examples,
     explain_naive_bayes,
+    fit_monte_carlo,
     fit_naive_bayes,
     fit_random_forest,
     load_matches,
     predict,
+    simulate_match,
     upcoming_features,
 )
 
@@ -25,6 +27,7 @@ from models import (  # noqa: E402 - la raíz del proyecto se agrega antes de im
 ALGORITHMS = {
     "naiveBayes": fit_naive_bayes,
     "randomForest": fit_random_forest,
+    "monteCarlo": fit_monte_carlo,
 }
 
 
@@ -39,7 +42,7 @@ def main() -> int:
         print("Elige dos equipos distintos.")
         return 1
     if algorithm not in ALGORITHMS:
-        print("Algoritmo válido: naiveBayes o randomForest.")
+        print("Algoritmo válido: naiveBayes, randomForest o monteCarlo.")
         return 1
 
     try:
@@ -60,7 +63,8 @@ def main() -> int:
     except ValueError as error:
         print("No se pudo analizar ese partido: " + str(error))
         return 1
-    probabilities = predict(model, features)
+    simulation = simulate_match(model, home_name, away_name) if algorithm == "monteCarlo" else None
+    probabilities = simulation["probabilities"] if simulation else predict(model, features, home_name, away_name)
     predicted_index = probabilities.index(max(probabilities))
 
     print("\nMOMIOLAB · ANÁLISIS DE CHAMPIONS LEAGUE")
@@ -71,6 +75,17 @@ def main() -> int:
     for result, probability in zip(RESULT_CLASSES, probabilities):
         print(f"  {result:<10}{probability * 100:5.1f}%")
     print("Resultado con mayor probabilidad: " + RESULT_CLASSES[predicted_index])
+
+    if algorithm == "monteCarlo":
+        print(f"\nGoles esperados: {home_name} {simulation['expectedHome']:.2f} · {away_name} {simulation['expectedAway']:.2f}")
+        print("Marcadores más probables (simulación):")
+        for line in simulation["scorelines"]:
+            print(f"  {line['home']}-{line['away']}  {line['probability'] * 100:5.1f}%")
+        half_months = round(model["half_life"] / 30)
+        print(f"\nMonte Carlo pondera más los partidos recientes (vida media ~{half_months} meses) y simula el")
+        print(f"marcador {model['simulations']:,} veces con una distribución de Poisson.")
+        print("\nAviso: son estimaciones académicas basadas en resultados pasados, no una garantía de marcador.")
+        return 0
 
     print("\nVariables más importantes (estimación del modelo):")
     ranked = sorted(zip(FEATURES, model["importance"]), key=lambda item: item[1], reverse=True)

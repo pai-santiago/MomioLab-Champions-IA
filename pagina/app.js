@@ -1,7 +1,8 @@
 // Presentación del proyecto: el servidor Python calcula modelos y entrega datos al navegador.
 const $ = (selector) => document.querySelector(selector)
 const $$ = (selector) => Array.from(document.querySelectorAll(selector))
-const MODEL_LABELS = { naiveBayes: 'Naive Bayes', randomForest: 'Random Forest' }
+const MODEL_LABELS = { naiveBayes: 'Naive Bayes', randomForest: 'Random Forest', monteCarlo: 'Monte Carlo' }
+const MODEL_KEYS = ['naiveBayes', 'randomForest', 'monteCarlo']
 const RESULT_LABELS = ['Local', 'Empate', 'Visitante']
 const FEATURE_SHORT_LABELS = [
   'Puntos del local', 'Puntos del visitante', 'Goles a favor · local', 'Goles en contra · local',
@@ -12,7 +13,7 @@ const FEATURE_SHORT_LABELS = [
 const PRESENTATION_SLIDES = [
   {
     kicker: '01 · OBJETIVO', title: 'Un cruce, tres resultados posibles',
-    body: 'MomioLab toma un partido de Champions y estima las probabilidades de victoria local, empate o victoria visitante. Compara dos modelos y deja ver las señales que sostienen cada lectura.',
+    body: 'MomioLab toma un partido de Champions y estima las probabilidades de victoria local, empate o victoria visitante. Compara tres modelos y deja ver las señales que sostienen cada lectura.',
     points: ['Solo Champions League y Copa de Europa', 'Dos equipos seleccionados por quien presenta', 'La salida se expresa como probabilidades 1X2'], visual: 'route',
   },
   {
@@ -41,12 +42,17 @@ const PRESENTATION_SLIDES = [
     points: ['17 árboles con muestras bootstrap', 'Cada división explora 4 de las 12 variables', 'La profundidad se limita para controlar el crecimiento'], visual: 'forest',
   },
   {
-    kicker: '07 · EVALUACIÓN', title: 'La prueba respeta el tiempo',
+    kicker: '07 · MODELO 3', title: 'Monte Carlo simula el partido',
+    body: 'Estima la fuerza de ataque y defensa de cada equipo, ponderando más los partidos recientes, y simula el marcador miles de veces con una distribución de Poisson. Entrega el 1X2 y los marcadores exactos más probables.',
+    points: ['Peso por recencia: los resultados del último año pesan mucho más', 'Goles esperados (λ) por equipo con base en su forma actual', '10,000 simulaciones por cruce para estimar probabilidades'], visual: 'montecarlo',
+  },
+  {
+    kicker: '08 · EVALUACIÓN', title: 'La prueba respeta el tiempo',
     body: 'Se entrena con el bloque inicial y se evalúa en partidos posteriores. Así se aproxima mejor la pregunta real: ¿cómo habría respondido el modelo ante resultados que todavía no conocía?',
     points: ['Separación cronológica aproximada: 80% / 20%', 'Acierto mide la clase elegida correctamente', 'Log loss y Brier miden la calidad de las probabilidades'], visual: 'metrics',
   },
   {
-    kicker: '08 · RESULTADO', title: 'La probabilidad no es certeza',
+    kicker: '09 · RESULTADO', title: 'La probabilidad no es certeza',
     body: 'MomioLab presenta las tres probabilidades y calcula el inverso de la mayor como momio teórico. Es una conversión educativa del modelo, no una cuota de mercado.',
     points: ['1 / probabilidad = momio justo teórico', 'No incluye margen de una casa ni garantiza resultados', 'No incorpora alineaciones, lesiones ni cuotas externas'], visual: 'output',
   },
@@ -219,17 +225,15 @@ async function analyzeMatch(options = {}) {
 
   error.hidden = true
   status.hidden = false
-  status.textContent = 'Python está evaluando el mismo cruce con Naive Bayes y Random Forest…'
+  status.textContent = 'Python está evaluando el mismo cruce con Naive Bayes, Random Forest y Monte Carlo…'
   button.disabled = true
   button.querySelector('span').textContent = 'Calculando…'
   try {
-    const entries = await Promise.all([
-      requestPrediction('naiveBayes', homeName, awayName),
-      requestPrediction('randomForest', homeName, awayName),
-    ])
-    state.predictions = { naiveBayes: entries[0], randomForest: entries[1] }
+    const entries = await Promise.all(MODEL_KEYS.map((key) => requestPrediction(key, homeName, awayName)))
+    state.predictions = Object.fromEntries(MODEL_KEYS.map((key, index) => [key, entries[index]]))
     if (!state.predictions[state.selectedModel]) state.selectedModel = 'naiveBayes'
     renderPredictionResults(homeName, awayName)
+    renderScorelines()
     renderTeamHistory(homeName, awayName)
     if (!$('#variable-details').hidden) renderVariableTable()
     if (!$('#signals-panel').hidden) renderSignals()
@@ -249,7 +253,7 @@ async function analyzeMatch(options = {}) {
 function renderPredictionResults(homeName, awayName) {
   const container = $('#prediction-results')
   container.replaceChildren()
-  for (const modelKey of ['naiveBayes', 'randomForest']) {
+  for (const modelKey of MODEL_KEYS) {
     const result = state.predictions[modelKey]
     if (!result) continue
     const row = element('article', 'model-result' + (modelKey === state.selectedModel ? ' is-selected' : ''))
@@ -302,11 +306,49 @@ function renderMomio() {
   summary.append(label, numberValue, note)
 }
 
+function renderScorelines() {
+  const panel = $('#scoreline-panel')
+  const result = state.predictions.monteCarlo
+  // El panel de marcadores solo tiene sentido cuando Monte Carlo es el modelo elegido.
+  const show = state.selectedModel === 'monteCarlo' && result && Array.isArray(result.scorelines) && result.scorelines.length
+  panel.hidden = !show
+  if (!show) return
+
+  const grid = $('#scoreline-grid')
+  grid.replaceChildren()
+  const maximum = Math.max(...result.scorelines.map((item) => item.probability), 0.0001)
+  const predictedIndex = result.probabilities.indexOf(Math.max(...result.probabilities))
+  result.scorelines.forEach((item) => {
+    const card = element('div', 'scoreline-card')
+    const outcome = item.home > item.away ? 0 : item.home === item.away ? 1 : 2
+    if (outcome === predictedIndex) card.classList.add('is-favored')
+    card.append(element('span', 'scoreline-score', item.home + '–' + item.away))
+    const track = element('div', 'scoreline-track')
+    const fill = element('span', 'scoreline-fill')
+    fill.style.width = (item.probability / maximum * 100) + '%'
+    track.append(fill)
+    card.append(track, element('strong', 'scoreline-prob', pct(item.probability)))
+    grid.append(card)
+  })
+
+  const runs = result.simulations ? number.format(result.simulations) : '10,000'
+  $('#scoreline-runs').textContent = runs + ' simulaciones'
+  const xg = result.expectedGoals
+  const home = $('#home-team')?.value || 'Local'
+  const away = $('#away-team')?.value || 'Visitante'
+  const half = result.halfLifeDays ? Math.round(result.halfLifeDays / 30) : null
+  const recency = half ? ' · peso por recencia: vida media ~' + half + ' meses' : ''
+  $('#scoreline-context').textContent = xg
+    ? 'Goles esperados: ' + home + ' ' + Number(xg.home).toFixed(2) + ' · ' + away + ' ' + Number(xg.away).toFixed(2) + recency + '.'
+    : 'Distribución de marcadores simulados para el cruce.'
+}
+
 function selectModel(modelKey) {
   if (!state.predictions[modelKey]) return
   state.selectedModel = modelKey
   $('#model-focus').value = modelKey
   renderPredictionResults($('#home-team').value, $('#away-team').value)
+  renderScorelines()
   if (!$('#signals-panel').hidden) renderSignals()
   if (!$('#variable-details').hidden) renderVariableTable()
   renderPresentation()
@@ -344,7 +386,7 @@ function buildPresentationVisual(kind) {
     const steps = [
       ['01', 'Historial', 'CSV de Champions'],
       ['02', '12 señales', 'Forma y goles'],
-      ['03', 'Dos modelos', 'Bayes + bosque'],
+      ['03', 'Tres modelos', 'Bayes · bosque · Monte Carlo'],
       ['04', 'Salida 1X2', 'Local · empate · visita'],
     ]
     const route = element('div', 'presentation-route')
@@ -441,6 +483,39 @@ function buildPresentationVisual(kind) {
       visualTile('PROFUNDIDAD MÁXIMA', '5 niveles', 'Controla el tamaño'),
     )
     visual.append(forest, details, element('p', 'presentation-visual-note', 'Las importancias resumen reducciones de impureza Gini; no prueban causalidad.'))
+    return visual
+  }
+
+  if (kind === 'montecarlo') {
+    const result = state.predictions.monteCarlo
+    const flow = element('div', 'presentation-algorithm-flow')
+    const steps = [
+      ['A', 'Fuerzas', 'Ataque y defensa ponderados por recencia'],
+      ['B', 'Goles esperados', 'λ local y λ visitante (Poisson)'],
+      ['C', 'Simulación', '10,000 marcadores → 1X2 y resultado exacto'],
+    ]
+    steps.forEach(([key, title, note]) => {
+      const card = element('div', 'presentation-algorithm-step')
+      card.append(element('span', 'algorithm-letter', key), element('strong', '', title), element('small', '', note))
+      flow.append(card)
+    })
+    visual.append(flow)
+    if (result?.scorelines?.length) {
+      const grid = element('div', 'presentation-outcomes')
+      result.scorelines.slice(0, 4).forEach((item) => {
+        const row = element('div', 'presentation-outcome')
+        const top = element('div', 'outcome-topline')
+        top.append(element('span', '', 'Marcador ' + item.home + '–' + item.away), element('strong', '', pct(item.probability)))
+        const track = element('div', 'presentation-outcome-track')
+        const fill = element('span', 'outcome-fill outcome-fill-0')
+        fill.style.width = pct(item.probability)
+        track.append(fill)
+        row.append(top, track)
+        grid.append(row)
+      })
+      visual.append(element('p', 'presentation-match-caption', ($('#home-team')?.value || 'Local') + ' vs ' + ($('#away-team')?.value || 'Visitante')), grid)
+    }
+    visual.append(element('p', 'presentation-visual-note', 'El peso por recencia hace que el nivel actual de cada equipo pese más que su historial lejano.'))
     return visual
   }
 
@@ -591,10 +666,31 @@ function renderSignals() {
   const list = $('#importance-list')
   list.replaceChildren()
   $('#selected-model-label').textContent = MODEL_LABELS[state.selectedModel]
-  $('#signals-context').textContent = result
-    ? 'Importancia estimada por ' + MODEL_LABELS[state.selectedModel] + ' para el historial del modelo. Sirve para interpretar patrones; no identifica causas.'
-    : 'Analiza un cruce para ver las señales del modelo.'
-  if (!result) return
+  if (!result) {
+    $('#signals-context').textContent = 'Analiza un cruce para ver las señales del modelo.'
+    $('#model-explanation').replaceChildren()
+    return
+  }
+
+  // Monte Carlo no pondera las 12 variables: trabaja con la fuerza de ataque y
+  // defensa de cada equipo, así que muestra su propia lectura en vez de la barra
+  // de importancias.
+  if (state.selectedModel === 'monteCarlo') {
+    const xg = result.expectedGoals
+    $('#signals-context').textContent = xg
+      ? 'Monte Carlo no usa las 12 variables: estima goles esperados y simula el marcador. En este cruce, goles esperados ' + Number(xg.home).toFixed(2) + ' (local) vs ' + Number(xg.away).toFixed(2) + ' (visitante).'
+      : 'Monte Carlo estima goles esperados por equipo y simula el marcador.'
+    const explanation = $('#model-explanation')
+    explanation.replaceChildren()
+    explanation.append(element('strong', '', 'Monte Carlo · lectura para este cruce'))
+    explanation.append(element('p', '', 'Calcula la fuerza ofensiva y defensiva de cada equipo ponderando más los partidos recientes (decaimiento exponencial). Con eso define los goles esperados y simula el partido miles de veces con una distribución de Poisson.'))
+    const half = result.halfLifeDays ? Math.round(result.halfLifeDays / 30) : null
+    if (half) explanation.append(element('p', '', 'Vida media del peso por recencia: ~' + half + ' meses. Los resultados del último año influyen mucho más que los antiguos.'))
+    explanation.append(element('p', '', 'Las probabilidades son estimaciones basadas en frecuencias simuladas, no garantías.'))
+    return
+  }
+
+  $('#signals-context').textContent = 'Importancia estimada por ' + MODEL_LABELS[state.selectedModel] + ' para el historial del modelo. Sirve para interpretar patrones; no identifica causas.'
   const sorted = [...result.importance].sort((a, b) => b.value - a.value).slice(0, 6)
   const maximum = Math.max(...sorted.map((item) => item.value), 0.0001)
   for (const item of sorted) {

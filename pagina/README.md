@@ -1,6 +1,6 @@
 # MomioLab · Guía de uso
 
-El proyecto analiza únicamente la UEFA Champions League y la Copa de Europa. Tiene dos algoritmos en Python, Naive Bayes y Random Forest; el navegador sirve para explorar el historial, comparar modelos y ver sus estimaciones.
+El proyecto analiza únicamente la UEFA Champions League y la Copa de Europa. Tiene tres algoritmos en Python, Naive Bayes, Random Forest y Monte Carlo; el navegador sirve para explorar el historial, comparar modelos y ver sus estimaciones.
 
 Para abrir el proyecto, sigue la guía principal en [`../README.md`](../README.md). La interfaz se inicia con `python pagina/server.py` desde la raíz y se abre en `http://127.0.0.1:4180`.
 

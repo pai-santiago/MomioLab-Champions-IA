@@ -1,4 +1,4 @@
-"""Servidor local: página estática más API Python para los dos modelos."""
+"""Servidor local: página estática más API Python para los tres modelos."""
 
 from __future__ import annotations
 
@@ -44,10 +44,12 @@ from models import (  # noqa: E402 - primero se agrega la raíz local al import 
     build_examples,
     evaluate,
     explain_naive_bayes,
+    fit_monte_carlo,
     fit_naive_bayes,
     fit_random_forest,
     load_matches,
     predict,
+    simulate_match,
     temporal_split_index,
     upcoming_features,
 )
@@ -126,6 +128,9 @@ def prepare_project_state() -> dict:
     factories = {
         "naiveBayes": fit_naive_bayes,
         "randomForest": fit_random_forest,
+        # Monte Carlo reconstruye fuerzas desde los goles que ya traen los ejemplos,
+        # así respeta la misma separación cronológica que los otros dos modelos.
+        "monteCarlo": fit_monte_carlo,
     }
     metrics = []
     models = {}
@@ -200,13 +205,27 @@ def prediction_payload(state: dict, request: dict) -> dict:
     away_name = str(request.get("away", ""))
     model_key = str(request.get("model", "naiveBayes"))
     if model_key not in state["models"]:
-        raise ValueError("Elige Naive Bayes o Random Forest.")
+        raise ValueError("Elige Naive Bayes, Random Forest o Monte Carlo.")
     if not home_name or not away_name or home_name == away_name:
         raise ValueError("Elige dos equipos distintos.")
 
     features = upcoming_features(state["matches"], home_name, away_name)
     model = state["models"][model_key]
-    probabilities = predict(model, features)
+
+    scorelines = None
+    expected_goals = None
+    if model_key == "monteCarlo":
+        # Simulación completa: entrega 1X2 más los marcadores exactos más probables.
+        simulation = simulate_match(model, home_name, away_name)
+        probabilities = simulation["probabilities"]
+        scorelines = simulation["scorelines"]
+        expected_goals = {
+            "home": simulation["expectedHome"],
+            "away": simulation["expectedAway"],
+        }
+    else:
+        probabilities = predict(model, features, home_name, away_name)
+
     predicted_index = probabilities.index(max(probabilities))
     importance = [
         {"name": name, "value": value}
@@ -225,6 +244,10 @@ def prediction_payload(state: dict, request: dict) -> dict:
         ],
         "explanation": explanation,
         "treeCount": model.get("tree_count"),
+        "scorelines": scorelines,
+        "expectedGoals": expected_goals,
+        "simulations": model.get("simulations") if model_key == "monteCarlo" else None,
+        "halfLifeDays": model.get("half_life") if model_key == "monteCarlo" else None,
     }
 
 
@@ -305,7 +328,7 @@ def main() -> None:
     port = int(os.environ.get("PORT", "4180"))
     server = ThreadingHTTPServer(("127.0.0.1", port), MomioLabHandler)
     print("MomioLab Champions listo en http://127.0.0.1:" + str(port))
-    print(f"Datos: {len(state['matches']):,} partidos de Champions | modelos: Naive Bayes y Random Forest")
+    print(f"Datos: {len(state['matches']):,} partidos de Champions | modelos: Naive Bayes, Random Forest y Monte Carlo")
     print("Para detenerlo, vuelve a esta terminal y presiona Ctrl+C.")
     try:
         server.serve_forever()

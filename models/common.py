@@ -149,6 +149,10 @@ def build_examples(matches: list[dict]) -> list[dict]:
                     "season": match.get("season", ""),
                     "home": home_name,
                     "away": away_name,
+                    # Goles del partido: los usa Monte Carlo para reconstruir la
+                    # fuerza de cada equipo sin volver a cargar el CSV completo.
+                    "home_goals": match["home_goals"],
+                    "away_goals": match["away_goals"],
                     "features": _make_features(home_history, away_history, pair_history[pair_key], home_name),
                     "target": RESULT_CLASSES[_result_index(match["home_goals"], match["away_goals"])],
                 })
@@ -201,11 +205,18 @@ def _normalize(values: list[float]) -> list[float]:
     total = sum(values) or 1.0
     return [value / total for value in values]
 
-def predict(model: dict, features: list[float]) -> list[float]:
-    """Dirige la predicción al módulo del algoritmo seleccionado."""
+def predict(model: dict, features: list[float], home_name: str = "", away_name: str = "") -> list[float]:
+    """Dirige la predicción al módulo del algoritmo seleccionado.
+
+    'home_name'/'away_name' solo los usa Monte Carlo, que simula el cruce a partir
+    de los equipos en vez de clasificar sobre las doce variables.
+    """
     if model["type"] == "naiveBayes":
         from .naive_bayes import predict_naive_bayes
         return predict_naive_bayes(model, features)
+    if model["type"] == "monteCarlo":
+        from .monte_carlo import predict_monte_carlo
+        return predict_monte_carlo(model, features, home_name, away_name)
     from .random_forest import predict_random_forest
     return predict_random_forest(model, features)
 
@@ -216,7 +227,7 @@ def evaluate(model: dict, examples: list[dict]) -> dict:
     log_loss = 0.0
     brier = 0.0
     for example in examples:
-        probabilities = predict(model, example["features"])
+        probabilities = predict(model, example["features"], example.get("home", ""), example.get("away", ""))
         actual = RESULT_CLASSES.index(example["target"])
         if probabilities.index(max(probabilities)) == actual:
             correct += 1
